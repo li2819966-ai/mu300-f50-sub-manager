@@ -6,8 +6,8 @@
 
 ## 首次使用速览（5 分钟跑起来）
 
-1. **准备环境**：中兴 F50 / MU300 OpenWrt，OpenClash（mihomo Smart 核心）已安装并至少有一份可用 YAML 配置；系统具备 `python3`、`ruby`（含 `yaml` 模块）、`curl`。
-2. **下载并安装**（仓库公开后可在路由器直接下载，或电脑下载后用 `scp` 传到 `/tmp`）：
+1. **准备环境**：中兴 F50 / MU300 OpenWrt，OpenClash（mihomo 普通内核或 Smart 内核均可）已安装并至少有一份可用 YAML 配置；系统具备 `python3`、`ruby`（含 `yaml` 模块）、`curl`。
+2. **下载并安装**（仓库已公开，可在路由器直接下载，或电脑下载后用 `scp` 传到 `/tmp`）：
 
    ```sh
    cd /tmp
@@ -21,12 +21,13 @@
 5. **独立使用不需要辅助探测组**：单独使用订阅管家时**不需要** `_节点探测`、`_出口探测` 这类辅助组，默认也不会向你的 YAML 添加它们。只有当你同时安装了姊妹项目 `mu300-f50-wan-guard`（蜂窝会话质量守护）需要抽样探测组时，才按下方 4.2 节把 `ensure_probe_groups` 设为 `1`，让重建时顺带补齐这两个组和本地回环监听 `17891/17892`。
 
 
-`mu300-f50-sub-manager` 是一个面向 **中兴 F50 / 中兴问天 MU300** 等运行 OpenWrt + OpenClash(mihomo) 设备的**多机场订阅合并与管理插件**。
+`mu300-f50-sub-manager` 是一个面向 **中兴 F50（型号 MU300）** 等运行 OpenWrt + OpenClash(mihomo) 设备的**多机场订阅合并与管理插件**。
 
 它解决的问题很直接：很多人手上不止一个机场订阅，而 OpenClash 原生的「订阅信息 / 配置列表」更偏向**一份配置对应一套订阅、切换生效配置**。如果你希望把多条机场订阅**同时合并成多个 `proxy-providers`**，写进**当前正在生效的那一份 YAML**，自动下发到策略组里共同使用，并且一眼看清每家机场的存活、延迟、流量和到期情况，这个插件就是为此设计的。
 
 > 适用对象与边界
 > - **主打机型**：中兴 F50、中兴 MU300（UMS9620，OpenWrt `armsr/armv8` 移植固件，如 OpenWrt 25.12 系）。
+> - **内核兼容性**：普通 mihomo（官方 Meta）内核和 Smart 内核都可以。本插件只调用标准 mihomo API（`/proxies`、`/providers/proxies`、节点测活）和内核 `-t` 配置校验，不用 Smart 专属接口；只有 YAML 里写了 `type: smart`、`uselightgbm` 等 Smart 专属字段时才必须用 Smart 内核（普通内核把这类组改成 `url-test` 即可，仓库完整模板已默认按通用写法处理）。
 > - **核心依赖**：OpenClash（mihomo / `clash_meta` 内核）、Python 3、Ruby（`ruby-yaml`，OpenClash 通常自带）、`curl`、`uci`、`ubus`、LuCI（uhttpd）。
 > - **脚本本身不依赖特定架构**（纯 Python / Ruby / Shell），在其它同样使用 mihomo + LuCI uhttpd 的 OpenWrt 设备上通常也可用；但未经其他机型逐一实测。
 > - 本仓库**不包含** config-guard（配置漂移守护）、TG 群消息监听等外围私人脚本。
@@ -40,7 +41,7 @@
   - 重建时读取 `openclash.config.config_path` 指向的**当前生效源 YAML**，把全部 `ocsub` 订阅合并写入它的 `proxy-providers`，不改动同目录下其他备用 YAML。
 - **策略组自动同步**
   - `proxy-groups` 中原有 `use` 已覆盖全部旧 provider 的组，会自动更新为最新订阅列表。
-  - 默认强制同步 `_节点探测`、`_出口探测` 两个隐藏探测组；也可以通过 `sync_groups` 指定额外组名（例如 `智能选择`）。
+  - 若 YAML 中已存在 `_节点探测`、`_出口探测` 组，默认会把它们的 `use` 同步为最新订阅列表（`ensure_probe_groups` 默认为 `0`，不会自动新建这两个组）；也可以通过 `sync_groups` 指定额外组名（例如 `智能选择`）。
   - 若模板里有顶层 `x-use: &1 [...]` 锚点，会**原地替换数组内容**，所有通过 `use: *1` 引用该锚点的组都会自动拿到最新列表。
   - 默认给节点名加上「订阅名-」前缀（`override.additional-prefix`），避免不同机场的节点重名冲突（可用 `prefix_nodes=0` 关闭）。
 - **防重启风暴与防误清空**
@@ -68,27 +69,37 @@
 
 ### 2.1 获取代码/压缩包
 
-本仓库为**私有仓库**时：
+仓库已公开，无需登录 GitHub。任选一种方式：
 
-1. 在已登录你 GitHub 账号的浏览器中打开本仓库页面；
-2. 下载 Release 的源码压缩包，或点击 `Code -> Download ZIP`；
-3. 把压缩包上传到路由器 `/tmp/`（例如用电脑执行）：
+**方式一：路由器直接下载（路由器能直连 GitHub 时最省事）**
+
+```sh
+cd /tmp
+curl -L -o sub-manager.tar.gz https://github.com/li2819966-ai/mu300-f50-sub-manager/releases/download/v1.0.0/mu300-f50-sub-manager-1.0.0.tar.gz
+tar -xzf sub-manager.tar.gz
+cd mu300-f50-sub-manager-1.0.0
+sh install.sh
+```
+
+**方式二：电脑下载后上传到路由器**（路由器不能直连 GitHub 时）：
+
+1. 在电脑浏览器打开 [Releases 页面](https://github.com/li2819966-ai/mu300-f50-sub-manager/releases)，下载 `mu300-f50-sub-manager-1.0.0.tar.gz`（或 `Source code (tar.gz)`）；
+2. 用电脑把压缩包传到路由器 `/tmp/`：
 
    ```bash
-   # GitHub 下载的源码包文件名可能带版本号，上传到路由器并统一命名为 sub-manager.tar.gz
    scp mu300-f50-sub-manager-1.0.0.tar.gz root@192.168.1.1:/tmp/sub-manager.tar.gz  # IP 替换为你的路由器
    ```
 
-4. SSH 登录路由器解压并安装：
+3. SSH 登录路由器解压并安装：
 
    ```sh
    cd /tmp
    tar -xzf sub-manager.tar.gz
-   cd mu300-f50-sub-manager-*     # 例如 mu300-f50-sub-manager-1.0.0
+   cd mu300-f50-sub-manager-*
    sh install.sh
    ```
 
-> 仓库根目录本身就是完整安装包，所以 GitHub 自动生成的 `Source code (tar.gz)` / `zip` 解压后可直接 `sh install.sh`。`install.sh` 不依赖自身可执行位，用 `sh install.sh` 运行即可。
+> 仓库根目录本身就是完整安装包，`Source code (tar.gz)` 解压后同样可直接 `sh install.sh`。若点的是 `Code -> Download ZIP`，请先在电脑解压，再用 `scp -r` 把整个目录传到路由器 `/tmp/` 后运行 `sh install.sh`（OpenWrt 默认不带 `unzip`）。`install.sh` 不依赖自身可执行位，用 `sh install.sh` 运行即可。
 
 ### 2.2 依赖缺失时
 
@@ -107,6 +118,24 @@ sh install.sh --install-deps
 
 - **会**：把文件安装到对应系统路径并设置正确权限（脚本 `0755`，页面/JSON `0644`），安装前把被覆盖的旧文件备份到 `/root/mu300-f50-sub-manager-backup/<时间>/`；reload `rpcd`（必要时重启 `rpcd` 以注册 `ocsubs` ubus 插件）、刷新 LuCI 缓存、reload `uhttpd`；启用并启动 `sub-manager` 守护服务。
 - **不会**：**不会修改或重建你当前的 OpenClash YAML，不会重启 OpenClash，也不会清空或改写现有 `ocsub` / `subscribe_info`**。首次合并必须由你在页面上主动触发「导入」或「重建配置」。
+
+### 2.4 完整 OpenClash 配置模板（真机脱敏版）
+
+仓库 `examples/openclash-full-template.yaml` 是从中兴 F50 / MU300 真机正在使用的多机场配置整理出来的**完整模板**（已彻底脱敏），包含：
+
+- 7 个 `http` 类型 `proxy-providers`（占位名 `机场A`～`机场G`）；
+- 香港 / 台湾 / 新加坡 / 日本 / 美国 / 英国 / 韩国 / 其它 / 家宽住宅等地区与特征分组，以及 `AI`、`YouTube`、`Google`、`GitHub`、`Telegram`、`Netflix` 等常用分流组；
+- 完整的 `dns`、`sniffer`、`rule-providers`、分流 `rules`，以及 `_节点探测`、`_出口探测` 组和本地回环监听 `17891` / `17892`（搭配「蜂窝会话质量守护」开箱即用）。
+
+**脱敏与兼容性处理**：
+- 原配置里的真实机场名、订阅 URL 及 token、69 个内联节点及其密码/UUID、`secret`、指向路由器内网 IP 的图标链接已全部移除或替换为占位值（`url` 形如 `https://example.com/sub?token=YOUR_SUB_TOKEN_A`）；图标 `icon` 字段已省略，可按需在策略组里自行添加。
+- 原配置中 Smart 内核专属的 `type: smart` 组已改为标准 mihomo 的 `type: url-test`（保留组名 `智能选择`、`XX-自动选择` 不变），并去掉 `uselightgbm` 等 Smart 专属字段。**已在 F50 上用官方普通 mihomo 内核与 Smart 内核分别执行 `-t` 校验，均通过。** 若你使用 Smart 内核且想用 Smart 自动优选，可把这些组的 `type` 改回 `smart`。
+
+**怎么用**：
+1. 把模板上传到路由器 `/etc/openclash/config/`（例如命名为 `multi-sub.yaml`）；
+2. 把 `proxy-providers` 里 `机场A`～`机场G` 的 `url` 换成你的真实订阅链接（订阅数不足 7 个可删多余项，同时删掉各策略组 `use` 里的同名项），并把顶层 `secret` 改成你的随机密钥；
+   - 也可以先保留占位项，在 OpenClash 里切换生效配置后，用本插件「导入 OpenClash 订阅」或「添加订阅」再点「重建配置」，自动把 `proxy-providers` 和各组 `use` 改写成你的订阅列表；
+3. 在 OpenClash「配置管理」选中这份配置并应用/重启，然后登录 LuCI 进入 **VPN → 订阅管家**。模板里 `_节点探测`、`_出口探测` 已存在，订阅管家每次重建都会自动同步它们的 `use`。
 
 ---
 
@@ -209,7 +238,7 @@ echo '{"name":"机场A"}' | /usr/libexec/rpcd/ocsubs remove
 
 `wan-guard` 通过 `_节点探测` 组从各机场抽样测速。如果你已经自己维护了 YAML 模板，只需保证模板中有 `_节点探测`（`type: select`、`use` 引用全部机场 provider），本插件默认就会把它同步为最新订阅列表。
 
-如果连监听端口和隐藏组也想交给本插件自动维护，把 `openclash.ocsub.ensure_probe_groups` 设为 `1` 即可。仓库 `examples/openclash-multi-sub.example.yaml` 提供了一份开箱即用的最小合并模板（自带 `x-use` 锚点、隐藏探测组、本地出口监听和基础分流规则；**使用前请务必修改 `secret`**）。
+如果连监听端口和隐藏组也想交给本插件自动维护，把 `openclash.ocsub.ensure_probe_groups` 设为 `1` 即可。仓库提供两份配置参考：`examples/openclash-multi-sub.example.yaml` 是极简合并模板（自带 `x-use` 锚点、探测组、本地出口监听和基础分流规则）；`examples/openclash-full-template.yaml` 是真机脱敏的完整配置模板（普通 mihomo 与 Smart 内核均通过 `-t` 校验），直接改订阅 URL 和 `secret` 即可上手（**使用前请务必修改 `secret`**）。
 
 ---
 

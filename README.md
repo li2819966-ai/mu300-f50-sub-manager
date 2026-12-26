@@ -17,8 +17,8 @@
    sh install.sh        # 缺依赖可加 --install-deps（需软件源可用）
    ```
 3. **导入或添加订阅**：浏览器先登录 LuCI（`http://<路由器IP>`），进入左侧 **VPN → 订阅管家**。点「导入 OpenClash 订阅」一键导入原生订阅，或手动「添加订阅」填写名称与链接。
-4. **重建并应用**：点击「重建并应用」。脚本会把全部订阅写成多个 `proxy-providers` 写入当前 YAML，**默认自动补齐 `_节点探测` / `_出口探测` 隐藏组与仅绑定 `127.0.0.1` 的 `17891`/`17892` 本地监听**（无需这些辅助组可执行 `uci set openclash.ocsub.ensure_probe_groups=0 && uci commit openclash` 关闭），随后通过 `clash_meta -t` 内核校验（失败自动回滚）并按配置重启 OpenClash 生效。
-5. **探测组模板说明**：如果你不想通过重建注入、只想手工往现有 YAML 里加探测组，仓库附带了片段模板 `examples/probe-helpers.template.yaml`（含防写错格式的注释说明），可参考手工合并。
+4. **重建并应用**：点击「重建并应用」。脚本会把全部订阅写成多个 `proxy-providers` 写入当前 YAML，随后通过 `clash_meta -t` 内核校验（失败自动回滚）并按配置重启 OpenClash 生效。
+5. **独立使用不需要辅助探测组**：单独使用订阅管家时**不需要** `_节点探测`、`_出口探测` 这类辅助组，默认也不会向你的 YAML 添加它们。只有当你同时安装了姊妹项目 `mu300-f50-wan-guard`（蜂窝会话质量守护）需要抽样探测组时，才按下方 4.2 节把 `ensure_probe_groups` 设为 `1`，让重建时顺带补齐这两个组和本地回环监听 `17891/17892`。
 
 
 `mu300-f50-sub-manager` 是一个面向 **中兴 F50 / 中兴问天 MU300** 等运行 OpenWrt + OpenClash(mihomo) 设备的**多机场订阅合并与管理插件**。
@@ -171,7 +171,7 @@ uci -q get openclash.ocsub >/dev/null 2>&1 || uci set openclash.ocsub=ocsub_sett
 | `prefix_nodes` | `1` | `1` 给节点加 `订阅名-` 前缀，`0` 不加 |
 | `auto_restart` | `1` | `1` YAML 有实质变化时后台重启 OpenClash；`0` 只写 YAML 不自动重启（适合先手动检查） |
 | `subscribe_info_sync` | `active` | `active` 只同步当前生效配置对应 `name` 的原生订阅段；`all` 同步到所有配置；`off` 不同步 `subscribe_info` |
-| `ensure_probe_groups` | `1` | 默认开启：重建自动补齐 `_节点探测`、`_出口探测` 隐藏选择组以及仅监听 `127.0.0.1` 的本地端口 `17891`/`17892`（供会话质量守护抽样与出口探测用）；设为 `0` 可关闭自动补齐 |
+| `ensure_probe_groups` | `0` | 设为 `1` 时，重建自动补齐 `_节点探测`、`_出口探测` 隐藏选择组以及仅监听 `127.0.0.1` 的本地端口 `17891`/`17892`。单独使用订阅管家保持默认 `0` 即可，搭配「蜂窝会话质量守护」时设为 `1` |
 | `sync_groups` | 空（列表） | 额外强制把 `use` 同步为全部订阅的策略组名，可用 `uci add_list` 添加多个 |
 
 修改后执行 `uci commit openclash`（除 `subscribe_info_sync` 等写 UCI 的参数外，大多数参数在下一次 `ocsubs sync` 时生效）。

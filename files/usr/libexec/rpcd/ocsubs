@@ -235,7 +235,7 @@ def rebuild(subs, apply=True, out_override=None, allow_empty=False):
     for g in extra_groups:
         if g and g not in sync_groups:
             sync_groups.append(g)
-    ensure_probe = '1' if uci_get('openclash.ocsub.ensure_probe_groups', '0') == '1' else '0'
+    ensure_probe = '1' if uci_get('openclash.ocsub.ensure_probe_groups', '1') == '1' else '0'
     sfd, sync_path = tempfile.mkstemp(prefix='ocsubs-sync-', suffix='.txt')
     with os.fdopen(sfd, 'w', encoding='utf-8', newline='\n') as sf:
         sf.write('\n'.join(sync_groups) + '\n')

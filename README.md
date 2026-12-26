@@ -4,6 +4,23 @@
 
 # 订阅管家（多订阅管家）for MU300 / 中兴 F50 OpenClash
 
+## 首次使用速览（5 分钟跑起来）
+
+1. **准备环境**：中兴 F50 / MU300 OpenWrt，OpenClash（mihomo Smart 核心）已安装并至少有一份可用 YAML 配置；系统具备 `python3`、`ruby`（含 `yaml` 模块）、`curl`。
+2. **下载并安装**（仓库公开后可在路由器直接下载，或电脑下载后用 `scp` 传到 `/tmp`）：
+
+   ```sh
+   cd /tmp
+   # 路由器能直连 GitHub 时一键下载；不能直连就电脑下载后用 scp 上传为 /tmp/sub-manager.tar.gz
+   curl -L -o sub-manager.tar.gz https://github.com/li2819966-ai/mu300-f50-sub-manager/releases/download/v1.0.0/mu300-f50-sub-manager-1.0.0.tar.gz
+   tar -xzf sub-manager.tar.gz && cd mu300-f50-sub-manager-1.0.0
+   sh install.sh        # 缺依赖可加 --install-deps（需软件源可用）
+   ```
+3. **导入或添加订阅**：浏览器先登录 LuCI（`http://<路由器IP>`），进入左侧 **VPN → 订阅管家**。点「导入 OpenClash 订阅」一键导入原生订阅，或手动「添加订阅」填写名称与链接。
+4. **重建并应用**：点击「重建并应用」。脚本会把全部订阅写成多个 `proxy-providers` 写入当前 YAML，**默认自动补齐 `_节点探测` / `_出口探测` 隐藏组与仅绑定 `127.0.0.1` 的 `17891`/`17892` 本地监听**（无需这些辅助组可执行 `uci set openclash.ocsub.ensure_probe_groups=0 && uci commit openclash` 关闭），随后通过 `clash_meta -t` 内核校验（失败自动回滚）并按配置重启 OpenClash 生效。
+5. **探测组模板说明**：如果你不想通过重建注入、只想手工往现有 YAML 里加探测组，仓库附带了片段模板 `examples/probe-helpers.template.yaml`（含防写错格式的注释说明），可参考手工合并。
+
+
 `mu300-f50-sub-manager` 是一个面向 **中兴 F50 / 中兴问天 MU300** 等运行 OpenWrt + OpenClash(mihomo) 设备的**多机场订阅合并与管理插件**。
 
 它解决的问题很直接：很多人手上不止一个机场订阅，而 OpenClash 原生的「订阅信息 / 配置列表」更偏向**一份配置对应一套订阅、切换生效配置**。如果你希望把多条机场订阅**同时合并成多个 `proxy-providers`**，写进**当前正在生效的那一份 YAML**，自动下发到策略组里共同使用，并且一眼看清每家机场的存活、延迟、流量和到期情况，这个插件就是为此设计的。
@@ -154,7 +171,7 @@ uci -q get openclash.ocsub >/dev/null 2>&1 || uci set openclash.ocsub=ocsub_sett
 | `prefix_nodes` | `1` | `1` 给节点加 `订阅名-` 前缀，`0` 不加 |
 | `auto_restart` | `1` | `1` YAML 有实质变化时后台重启 OpenClash；`0` 只写 YAML 不自动重启（适合先手动检查） |
 | `subscribe_info_sync` | `active` | `active` 只同步当前生效配置对应 `name` 的原生订阅段；`all` 同步到所有配置；`off` 不同步 `subscribe_info` |
-| `ensure_probe_groups` | `0` | 设为 `1` 时，重建自动补齐 `_节点探测`、`_出口探测` 隐藏选择组以及本地监听 `17891`/`17892`（搭配「蜂窝会话质量守护」使用） |
+| `ensure_probe_groups` | `1` | 默认开启：重建自动补齐 `_节点探测`、`_出口探测` 隐藏选择组以及仅监听 `127.0.0.1` 的本地端口 `17891`/`17892`（供会话质量守护抽样与出口探测用）；设为 `0` 可关闭自动补齐 |
 | `sync_groups` | 空（列表） | 额外强制把 `use` 同步为全部订阅的策略组名，可用 `uci add_list` 添加多个 |
 
 修改后执行 `uci commit openclash`（除 `subscribe_info_sync` 等写 UCI 的参数外，大多数参数在下一次 `ocsubs sync` 时生效）。

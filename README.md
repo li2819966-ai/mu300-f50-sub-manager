@@ -1,4 +1,4 @@
-> 免责声明
+> 免责声明（AI 编写说明）
 >
 > 本项目（包括姊妹项目 mu300-f50-wan-guard）均由 AI 编写完成，代码虽已在真机做过基础测试，但仅供参考，不保证适用于所有固件、内核与网络环境。插件涉及订阅配置改写、OpenClash/mihomo 重启等系统级操作，使用前请务必备份好自己的配置与订阅链接；因使用本项目产生的任何直接或间接损失，作者不承担任何责任，使用风险自负。
 
@@ -31,6 +31,20 @@
 > - **核心依赖**：OpenClash（mihomo / `clash_meta` 内核）、Python 3、Ruby（`ruby-yaml`，OpenClash 通常自带）、`curl`、`uci`、`ubus`、LuCI（uhttpd）。
 > - **脚本本身不依赖特定架构**（纯 Python / Ruby / Shell），在其它同样使用 mihomo + LuCI uhttpd 的 OpenWrt 设备上通常也可用；但未经其他机型逐一实测。
 > - 本仓库**不包含** config-guard（配置漂移守护）、TG 群消息监听等外围私人脚本。
+
+---
+
+## 界面预览
+
+以下截图取自中兴 F50（MU300）LuCI 后台「**VPN → 订阅管家**」（猫点饭主题），同时展示面板自身的深色与浅色模式。订阅名称、订阅链接与历史记录中的机场名称均已打码。
+
+### 深色模式
+
+![订阅管家深色模式预览](docs/images/sub-manager-preview-dark.png)
+
+### 浅色模式
+
+![订阅管家浅色模式预览](docs/images/sub-manager-preview-light.png)
 
 ---
 

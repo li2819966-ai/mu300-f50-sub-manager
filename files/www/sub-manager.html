@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta name="color-scheme" content="dark light">
+<title>订阅管家</title>
+<style>
+:root{
+  --bg:#070d1a;--bg2:#0b1428;--panel:rgba(17,27,48,.78);--panel2:rgba(23,36,62,.72);
+  --line:rgba(148,163,184,.16);--txt:#eaf1ff;--muted:#8fa3c4;--dim:#617494;
+  --ok:#22c55e;--ok-bg:rgba(34,197,94,.13);--warn:#f59e0b;--warn-bg:rgba(245,158,11,.13);
+  --bad:#ef4444;--bad-bg:rgba(239,68,68,.13);--info:#38bdf8;--info-bg:rgba(56,189,248,.12);
+  --accent:#5b8cff;--accent2:#8b5cf6;--shadow:0 18px 50px rgba(0,0,0,.35);
+}
+@media (prefers-color-scheme: light){
+  :root{--bg:#f3f6fc;--bg2:#e9eef8;--panel:rgba(255,255,255,.9);--panel2:rgba(248,250,255,.9);
+    --line:rgba(15,23,42,.1);--txt:#0f1b33;--muted:#51627e;--dim:#7686a1;--shadow:0 14px 40px rgba(30,50,90,.12)}
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{min-height:100vh;color:var(--txt);background:var(--bg);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  background-image:radial-gradient(900px 520px at 8% -8%,rgba(91,140,255,.24),transparent 60%),
+    radial-gradient(760px 460px at 96% 2%,rgba(139,92,246,.18),transparent 62%);
+  background-attachment:fixed;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1180px;margin:0 auto;padding:26px 18px 46px}
+header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:20px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:14px}
+.logo{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;
+  background:linear-gradient(135deg,var(--accent),var(--accent2));box-shadow:0 10px 26px rgba(91,140,255,.35)}
+.logo svg{width:26px;height:26px;fill:none;stroke:#fff;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+h1{font-size:20px;margin:0;font-weight:750;letter-spacing:.2px}
+.sub{font-size:12px;color:var(--muted);margin-top:3px}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--txt);border-radius:10px;
+  padding:9px 14px;font-size:12px;font-weight:650;font-family:inherit;cursor:pointer;transition:border-color .18s,opacity .18s}
+.btn:hover{border-color:var(--accent)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));border-color:transparent;color:#fff}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px 20px;box-shadow:var(--shadow);margin-bottom:16px}
+.section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:14px}
+.section-head h2{font-size:15px;margin:0;font-weight:700}
+.hint{font-size:11px;color:var(--dim)}
+.summary{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:16px}
+.sum{background:var(--panel2);border:1px solid var(--line);border-radius:13px;padding:13px 15px}
+.sum .k{font-size:11px;color:var(--muted)}
+.sum .v{font-size:21px;font-weight:750;font-variant-numeric:tabular-nums;margin-top:5px;line-height:1.2}
+.sum .s{font-size:10.5px;color:var(--dim);margin-top:4px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.sub-card{background:var(--panel2);border:1px solid var(--line);border-radius:13px;padding:14px 16px;min-width:0;position:relative}
+.sub-card.warn{border-color:rgba(245,158,11,.4)}
+.sub-card.bad{border-color:rgba(239,68,68,.45)}
+.sc-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.sc-name{font-size:14px;font-weight:750;display:flex;align-items:center;gap:7px;min-width:0}
+.sc-badge{font-size:10px;font-weight:650;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.b-ok{color:var(--ok);background:var(--ok-bg)}
+.b-warn{color:var(--warn);background:var(--warn-bg)}
+.b-bad{color:var(--bad);background:var(--bad-bg)}
+.b-info{color:var(--info);background:var(--info-bg)}
+.sc-meta{font-size:11px;color:var(--muted);line-height:1.7;margin-top:7px;word-break:break-word}
+.sc-meta b{color:var(--txt);font-weight:650}
+.bar{height:7px;border-radius:99px;background:color-mix(in srgb,var(--line) 150%,transparent);overflow:hidden;margin-top:8px}
+.bar i{display:block;height:100%;border-radius:99px;transition:width .5s}
+.sc-actions{display:flex;gap:6px;margin-top:11px;flex-wrap:wrap}
+.mini{border:1px solid var(--line);background:var(--panel);color:var(--muted);border-radius:8px;
+  padding:5px 10px;font-size:11px;font-family:inherit;cursor:pointer}
+.mini:hover{border-color:var(--accent);color:var(--txt)}
+.mini.danger:hover{border-color:var(--bad);color:var(--bad)}
+.hist{display:flex;flex-direction:column;gap:0;max-height:320px;overflow:auto;padding-right:4px}
+.hist::-webkit-scrollbar{width:5px}
+.hist::-webkit-scrollbar-thumb{background:var(--line);border-radius:99px}
+.hev{display:grid;grid-template-columns:10px 1fr auto;gap:10px;padding:10px 0;border-bottom:1px dashed var(--line);align-items:start}
+.hev:last-child{border-bottom:0}
+.hdot{width:8px;height:8px;border-radius:50%;margin-top:5px;background:var(--info);box-shadow:0 0 0 3px rgba(56,189,248,.15)}
+.hev.up .hdot{background:var(--ok);box-shadow:0 0 0 3px rgba(34,197,94,.15)}
+.hev.down .hdot{background:var(--bad);box-shadow:0 0 0 3px rgba(239,68,68,.15)}
+.htxt{font-size:12px;line-height:1.55;word-break:break-word}
+.htime{font-size:10.5px;color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums;padding-top:2px}
+.empty{font-size:12px;color:var(--dim);padding:18px 0;text-align:center}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(20px);opacity:0;
+  background:var(--txt);color:var(--bg);padding:10px 18px;border-radius:10px;font-size:12.5px;font-weight:600;
+  pointer-events:none;transition:opacity .25s,transform .25s;z-index:99;max-width:90vw;text-align:center}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.errbar{display:none;background:var(--bad-bg);border:1px solid rgba(239,68,68,.4);color:var(--bad);
+  border-radius:11px;padding:10px 14px;font-size:12px;margin-bottom:14px}
+.modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);align-items:center;justify-content:center;z-index:50;padding:18px}
+.modal.show{display:flex}
+.modal-box{background:var(--bg2);border:1px solid var(--line);border-radius:16px;padding:20px;width:100%;max-width:440px;box-shadow:var(--shadow)}
+.modal-box h3{margin:0 0 14px;font-size:15px;font-weight:700}
+.field{margin-bottom:12px}
+.field label{display:block;font-size:11px;color:var(--muted);margin-bottom:5px}
+.field input{width:100%;border:1px solid var(--line);background:var(--panel);color:var(--txt);
+  border-radius:9px;padding:9px 11px;font-size:12.5px;font-family:inherit}
+.modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+footer{margin-top:22px;font-size:11px;color:var(--dim);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+@media(max-width:980px){.summary{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:680px){.summary{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="brand">
+    <div class="logo"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="19" cy="17" r="2"/></svg></div>
+    <div><h1>订阅管家</h1><div class="sub">集中管理机场订阅 · 节点变化监控 · 流量与到期提醒</div></div>
+  </div>
+  <div class="toolbar">
+    <button class="btn primary" id="btnRefresh" type="button">刷新测活</button>
+    <button class="btn" id="btnAdd" type="button">添加订阅</button>
+    <button class="btn" id="btnImport" type="button">导入 OpenClash 订阅</button>
+    <button class="btn" id="btnRebuild" type="button">重建配置</button>
+  </div>
+</header>
+<div class="errbar" id="errbar">状态数据读取失败，请检查 sub-manager 守护是否运行。</div>
+
+<div class="summary">
+  <div class="sum"><div class="k">订阅数</div><div class="v" id="sumCount">--</div><div class="s">已配置的机场</div></div>
+  <div class="sum"><div class="k">节点总数</div><div class="v" id="sumNodes">--</div><div class="s" id="sumAlive">存活 --</div></div>
+  <div class="sum"><div class="k">流量已用</div><div class="v" id="sumUsed">--</div><div class="s">按订阅信息汇总</div></div>
+  <div class="sum"><div class="k">流量总计</div><div class="v" id="sumTotal">--</div><div class="s" id="sumTotalSub">全部额度合计</div></div>
+  <div class="sum"><div class="k">异常机场</div><div class="v" id="sumAbnormal">--</div><div class="s" id="sumAbnormalSub">存活率低于 50%</div></div>
+  <div class="sum"><div class="k">最近更新</div><div class="v" id="sumUpdated" style="font-size:15px">--</div><div class="s" id="sumUpdateAge">--</div></div>
+</div>
+
+<div class="card">
+  <div class="section-head"><h2>订阅列表</h2><span class="hint" id="listHint">--</span></div>
+  <div class="grid" id="subList"><div class="empty">正在加载订阅数据…</div></div>
+</div>
+
+<div class="card">
+  <div class="section-head"><h2>节点数变化</h2><span class="hint">自动记录 · 最近 60 条</span></div>
+  <div class="hist" id="history"><div class="empty">暂无变化记录</div></div>
+</div>
+
+<footer>
+  <span>订阅管家 · 独立插件 <span id="updatedTxt"></span></span>
+  <span>数据每 60 秒采集 · /sub-manager.json</span>
+</footer>
+</div>
+
+<div class="modal" id="modal">
+  <div class="modal-box">
+    <h3 id="modalTitle">添加订阅</h3>
+    <div class="field"><label>名称</label><input id="fName" placeholder="例如：某机场"></div>
+    <div class="field" id="urlField"><label>订阅链接</label><input id="fUrl" placeholder="https://..."></div>
+    <div class="modal-actions">
+      <button class="btn" id="modalCancel" type="button">取消</button>
+      <button class="btn primary" id="modalOk" type="button">确定</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+"use strict";
+const ST={data:null,hist:[],raw:[],toastTimer:null,editName:null};
+const $=id=>document.getElementById(id);
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function fmtBytes(b){b=Number(b)||0;if(b<=0)return "--";const u=["B","KB","MB","GB","TB"];let i=0;while(b>=1024&&i<u.length-1){b/=1024;i++}return b.toFixed(b>=10?1:2)+" "+u[i]}
+function toast(msg){const t=$("toast");t.textContent=msg;t.classList.add("show");clearTimeout(ST.toastTimer);ST.toastTimer=setTimeout(()=>t.classList.remove("show"),4200)}
+async function post(action,extra){try{const r=await fetch("/cgi-bin/sub-manager",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.assign({action},extra||{}))});let d={};try{d=await r.json()}catch(e){}if(!r.ok||!d.ok)throw new Error(d.error||("HTTP "+r.status));return d}catch(e){toast("操作失败："+e.message);throw e}}
+
+function expireText(exp){
+  if(!exp||exp<=0)return "长期有效";
+  const days=Math.floor((exp*1000-Date.now())/86400000);
+  if(days<0)return "已到期";
+  return "剩余 "+days+" 天";
+}
+function render(){
+  const st=ST.data||{subs:[]},subs=st.subs||[];
+  $("sumCount").textContent=subs.length;
+  let totalNodes=0,totalAlive=0,totalUsed=0,totalAll=0;
+  subs.forEach(s=>{totalNodes+=s.nodes||0;totalAlive+=s.alive||0;totalUsed+=s.used||0;totalAll+=s.total||0});
+  $("sumNodes").textContent=totalNodes;
+  $("sumAlive").textContent="存活 "+totalAlive+" / "+totalNodes;
+  $("sumUsed").textContent=fmtBytes(totalUsed);
+  $("sumTotal").textContent=fmtBytes(totalAll);
+  $("sumTotalSub").textContent=totalAll?(("已用 "+Math.round(totalUsed/totalAll*100)+"% · "+subs.filter(s=>s.total>0).length+" 家有额度")):"额度未知";
+  const abnormal=subs.filter(s=>(s.nodes||0)>0 && (s.alive||0)/s.nodes<0.5);
+  $("sumAbnormal").textContent=abnormal.length;
+  $("sumAbnormal").style.color=abnormal.length?"var(--bad)":"var(--ok)";
+  $("sumAbnormalSub").textContent=abnormal.length?abnormal.map(s=>s.name).join("、"):"全部机场正常";
+  $("sumUpdated").textContent=(st.updated_str||"--").slice(11)||"--";
+  const age=st.updated?(Date.now()/1000-st.updated):99999;
+  $("sumUpdateAge").textContent=age<120?("更新于 "+Math.round(age)+" 秒前"):("已 "+Math.round(age/60)+" 分钟未更新");
+  $("updatedTxt").textContent=st.updated_str?("· "+st.updated_str):"";
+  $("listHint").textContent="节点总数 "+totalNodes+" · 存活 "+totalAlive;
+
+  if(!subs.length){$("subList").innerHTML='<div class="empty">暂无订阅配置</div>'}
+  else{
+    $("subList").innerHTML=subs.map(s=>{
+      const pct=s.percent;
+      const aliveRatio=(s.nodes||0)>0?(s.alive||0)/s.nodes:1;
+      let cls="",badge='<span class="sc-badge b-ok">正常</span>';
+      if(aliveRatio<0.5){cls="bad";badge='<span class="sc-badge b-bad">节点异常 '+(s.alive||0)+'/'+s.nodes+'</span>'}
+      else if(pct!=null&&pct>=90){cls="bad";badge='<span class="sc-badge b-bad">流量 ≥90%</span>'}
+      else if(s.expire>0&&(s.expire*1000-Date.now())/86400000<=3){cls="warn";badge='<span class="sc-badge b-warn">即将到期</span>'}
+      else if(aliveRatio<0.8){cls="warn";badge='<span class="sc-badge b-warn">存活偏低 '+(s.alive||0)+'/'+s.nodes+'</span>'}
+      const delta=s.node_delta;
+      const deltaTxt=delta==null?"":(delta>0?' <span class="sc-badge b-ok">+'+delta+'</span>':(delta<0?' <span class="sc-badge b-bad">'+delta+'</span>':''));
+      const barColor=pct==null?"var(--info)":(pct>=90?"var(--bad)":(pct>=70?"var(--warn)":"var(--ok)"));
+      const barW=pct==null?0:Math.min(100,pct);
+      return '<div class="sub-card '+cls+'">'+
+        '<div class="sc-top"><div class="sc-name">'+esc(s.name)+badge+'</div>'+
+        '<span class="sc-badge b-info">'+(s.ipver||"--")+'</span></div>'+
+        '<div class="sc-meta">节点 <b>'+(s.nodes||0)+'</b>'+deltaTxt+' · 存活 <b>'+(s.alive||0)+'</b>'+
+        (s.avg_delay!=null?(' · 均延迟 <b>'+s.avg_delay+' ms</b>'):'')+'</div>'+
+        '<div class="sc-meta">流量 <b>'+fmtBytes(s.used)+'</b> / '+fmtBytes(s.total)+
+        (pct!=null?('（'+pct+'%）'):'')+'</div>'+
+        '<div class="bar"><i style="width:'+barW+'%;background:'+barColor+'"></i></div>'+
+        '<div class="sc-meta">到期 '+expireText(s.expire)+' · 更新 '+(s.updated_at||"--").slice(5)+'</div>'+
+        '<div class="sc-meta" title="'+esc(s.url_masked)+'">'+esc(s.url_masked)+'</div>'+
+        '<div class="sc-actions">'+
+          '<button class="mini" data-act="edit" data-name="'+esc(s.name)+'">编辑</button>'+
+          '<button class="mini danger" data-act="del" data-name="'+esc(s.name)+'">删除</button>'+
+        '</div></div>';
+    }).join("");
+  }
+
+  const hist=ST.hist||[];
+  if(!hist.length){$("history").innerHTML='<div class="empty">暂无节点数变化，订阅稳定</div>'}
+  else{
+    $("history").innerHTML=hist.map(h=>{
+      const up=(h.delta||0)>0;
+      return '<div class="hev '+(up?"up":"down")+'"><span class="hdot"></span>'+
+        '<div class="htxt">'+esc(h.name)+'：'+h.old+' → '+h.new+'（'+(up?"+":"")+(h.delta||0)+' 个节点）</div>'+
+        '<span class="htime">'+esc((h.time||"").slice(5))+'</span></div>';
+    }).join("");
+  }
+}
+async function load(){
+  try{
+    const [d,raw]=await Promise.all([post("status"),post("list_raw").catch(()=>({subs:[]}))]);
+    ST.data=d.state||{subs:[]};ST.hist=d.history||[];ST.raw=raw.subs||[];
+    $("errbar").style.display="none";render();
+  }catch(e){$("errbar").textContent=(e&&e.message)?e.message:"状态数据读取失败，请检查 sub-manager 守护是否运行。";$("errbar").style.display="block"}
+}
+
+$("btnRefresh").addEventListener("click",async()=>{const b=$("btnRefresh");b.disabled=true;b.textContent="刷新中…";try{await post("refresh");toast("已触发刷新");setTimeout(load,2500)}finally{b.disabled=false;b.textContent="刷新测活";setTimeout(load,4000)}});
+$("btnRebuild").addEventListener("click",async()=>{if(!confirm("将按当前「订阅列表」重建生效 OpenClash 配置（把全部订阅合并为多个 proxy-providers）。\n\n仅修改当前生效配置，其他备用 YAML 不受影响；配置有变化才重启 OpenClash，校验失败自动回滚。确定继续？"))return;const b=$("btnRebuild");b.disabled=true;try{const d=await post("rebuild");alert(d.message||"已重建");setTimeout(load,2000)}catch(e){}finally{b.disabled=false}});
+$("btnImport").addEventListener("click",async()=>{if(!confirm("将从 OpenClash 原生订阅（subscribe_info）导入订阅链接：\n· 自动提取 #name= 名称，跳过已有链接\n· 不会删除或覆盖你现有的 ocsub 订阅\n· 导入后统一重建为多个 proxy-providers 并存\n\n首次使用推荐先执行此步。确定导入吗？"))return;const b=$("btnImport");b.disabled=true;b.textContent="导入中…";try{const d=await post("import_openclash");alert(d.message||"导入完成");setTimeout(load,2000)}catch(e){}finally{b.disabled=false;b.textContent="导入 OpenClash 订阅"}});
+
+function openModal(mode,name,url){
+  ST.editName=mode==="edit"?name:null;
+  $("modalTitle").textContent=mode==="edit"?("编辑订阅 · "+name):"添加订阅";
+  $("fName").value=mode==="edit"?name:"";
+  $("fName").disabled=mode==="edit";
+  $("fUrl").value=mode==="edit"?(url||""):"";
+  $("urlField").style.display=mode==="edit"?"block":"block";
+  $("modal").classList.add("show");
+}
+$("btnAdd").addEventListener("click",()=>openModal("add"));
+$("modalCancel").addEventListener("click",()=>$("modal").classList.remove("show"));
+$("modal").addEventListener("click",e=>{if(e.target===$("modal"))$("modal").classList.remove("show")});
+$("subList").addEventListener("click",e=>{
+  const btn=e.target.closest("button[data-act]");if(!btn)return;
+  const name=btn.getAttribute("data-name"),act=btn.getAttribute("data-act");
+  if(act==="del"){
+    if(!confirm("确定删除订阅「"+name+"」吗？此操作会触发配置重建。"))return;
+    post("remove",{name}).then(d=>{toast(d.message||"已删除");$("modal").classList.remove("show");setTimeout(load,6000)});
+  }else if(act==="edit"){
+    const s=(ST.raw||[]).find(x=>x.name===name)||{};
+    openModal("edit",name,s.url||"");
+  }
+});
+$("modalOk").addEventListener("click",async()=>{
+  const name=$("fName").value.trim(),url=$("fUrl").value.trim();
+  if(ST.editName){
+    const payload={name:ST.editName};
+    if(url)payload.newurl=url;
+    try{const d=await post("edit",payload);toast(d.message||"已修改");$("modal").classList.remove("show");setTimeout(load,6000)}catch(e){}
+  }else{
+    if(!name||!url){toast("请填写名称和链接");return}
+    try{const d=await post("add",{name,url});toast(d.message||"已添加");$("modal").classList.remove("show");setTimeout(load,6000)}catch(e){}
+  }
+});
+load();
+setInterval(load,10000);
+})();
+</script>
+</body>
+</html>

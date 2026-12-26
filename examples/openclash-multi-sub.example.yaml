@@ -1,0 +1,76 @@
+# 最小多订阅合并示例模板（OpenClash / mihomo）
+# 用法：把本文件放到 /etc/openclash/config/my-multi-sub.yaml，在 OpenClash 里选择该配置，
+#       然后在本插件页面「导入 OpenClash 订阅」或「添加订阅」。
+# 说明：
+# - x-use 使用 YAML 锚点 &providers，代理组通过 use: *providers 引用同一 provider 列表；
+#   ocsubs 重建时会原地更新该数组，各组自动获得最新全部订阅。
+# - _节点探测 / _出口探测 及 listeners 17891/17892 供「蜂窝会话质量守护」做抽检与出口 IP 观测。
+# - secret 仅为示例占位，正式使用请务必改成强随机值并在 OpenClash 控制面板同步。
+mixed-port: 7893
+allow-lan: true
+bind-address: "*"
+mode: rule
+log-level: info
+ipv6: true
+external-controller: 0.0.0.0:9090
+secret: "please-change-this-secret"
+
+x-use: &providers []
+
+proxy-providers: {}
+
+proxy-groups:
+  - name: 节点选择
+    type: select
+    proxies: [DIRECT]
+    use: *providers
+  - name: 手动选择
+    type: select
+    proxies: [DIRECT]
+    use: *providers
+  - name: 自动选择
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    proxies: [DIRECT]
+    use: *providers
+  - name: _节点探测
+    type: select
+    hidden: true
+    proxies: [DIRECT]
+    use: *providers
+  - name: _出口探测
+    type: select
+    hidden: true
+    proxies: [DIRECT]
+    use: *providers
+  - name: 直连
+    type: select
+    proxies: [DIRECT]
+
+listeners:
+  - name: egress-probe
+    type: mixed
+    port: 17891
+    listen: 127.0.0.1
+    proxy: _出口探测
+  - name: egress-direct
+    type: mixed
+    port: 17892
+    listen: 127.0.0.1
+    proxy: DIRECT
+
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  enhanced-mode: fake-ip
+  nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+
+rules:
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - MATCH,节点选择

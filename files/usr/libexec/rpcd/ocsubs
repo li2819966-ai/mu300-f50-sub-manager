@@ -1,0 +1,659 @@
+#!/usr/bin/python3
+# OpenClash subscription manager - UCI-backed, template independent.
+# Single rpcd plugin: no extra patch scripts, no fixed config template.
+import sys, os, re, json, subprocess, tempfile, shutil, base64, time, urllib.request, urllib.parse
+import fcntl
+
+PKG = 'openclash'
+BACKUP_DIR = '/root/ocsubs-backup'
+TYPE = 'ocsub'
+CFG_DIR = '/etc/openclash/config'
+CORE = '/etc/openclash/clash'
+RUBY_LOAD = '/usr/share/openclash'
+SUB_UCI_KEYS = ('name', 'url', 'path', 'ipver', 'download_proxy', 'hc_interval', 'exclude_extra', 'inline_b64')
+DEFAULT_SYNC_GROUPS = ('_节点探测', '_出口探测')
+
+RUBY_REBUILD = r'''
+require 'yaml'
+cfg, data, out, sync_file, hc_base_s, hc_step_s, prefix_s, ensure_probe_s = ARGV
+v = YAML.load_file(cfg, aliases: true)
+subs = File.readlines(data, encoding: 'UTF-8').filter_map do |line|
+  line = line.chomp
+  next if line.empty?
+  f = line.split("\t", -1)
+  {'name' => f[0].to_s, 'url' => f[1].to_s, 'path' => f[2].to_s, 'ipver' => f[3].to_s,
+   'inline_path' => f[4].to_s, 'download_proxy' => f[5].to_s,
+   'hc_interval' => f[6].to_s, 'exclude_extra' => f[7].to_s}
+end
+names = subs.map { |s| s['name'].to_s }
+providers = {}
+hc_base = (hc_base_s || '900').to_i
+hc_step = (hc_step_s || '120').to_i
+use_prefix = prefix_s.to_s != '0'
+ensure_probe = ensure_probe_s.to_s == '1'
+sync_list = File.readlines(sync_file, encoding: 'UTF-8').map(&:chomp).reject(&:empty?)
+base_excl = '(?i)过滤|剩余|流量|套餐|到期|使用前|官网|订阅|过期|禁止|重置|客服|导航|群|返利|循环|机场|下次|版本|官址|备用|已用|联系|邮箱|工单|贩卖|通知|倒卖|防止|频道|电报|无法|教程|关注|作者|加入|收藏|优惠|福利|邀请|好友|失联|公益|发布|通路|登录|渠道|牢记|永久|余额|阁下|本站|刷新|建议|⚠|t\.me|https?://|\.com|Expire|Remaining|Traffic|网站|网址|获取|说明|提示|访问|更新|地址|定时|以下|超时|@'
+probe = 'https://www.gstatic.com/generate_204'
+
+subs.each_with_index do |s, idx|
+  name = s['name'].to_s
+  hc_int = s['hc_interval'].to_s.strip.empty? ? (hc_base + idx * hc_step) : s['hc_interval'].to_i
+  hc_int = 60 if hc_int < 60
+  dl_proxy = s['download_proxy'].to_s.strip
+  extra_excl = s['exclude_extra'].to_s
+  excl = base_excl + (extra_excl.empty? ? '' : '|' + extra_excl)
+  hc = { 'url' => probe, 'interval' => hc_int, 'timeout' => 10000, 'enable' => true }
+  override = { 'udp' => true, 'ip-version' => 'ipv4-prefer' }
+  override['additional-prefix'] = "#{name}-" if use_prefix
+  inline_path = s['inline_path'].to_s
+  if inline_path != '' && File.exist?(inline_path)
+    providers[name] = YAML.safe_load(File.read(inline_path, encoding: 'UTF-8'), aliases: true)
+    if providers[name].is_a?(Hash)
+      providers[name]['health-check'] = hc
+      providers[name]['exclude-filter'] = excl
+      providers[name]['override'] = override.merge(providers[name]['override'].is_a?(Hash) ? providers[name]['override'] : {})
+      providers[name]['override']['additional-prefix'] = "#{name}-" if use_prefix
+      providers[name]['override']['ip-version'] = 'ipv4-prefer'
+    end
+  else
+    path = s['path'].to_s
+    path = "./proxy_provider/#{name}.yaml" if path.empty?
+    providers[name] = {
+      'type' => 'http',
+      'url' => s['url'].to_s,
+      'path' => path,
+      'interval' => 3600,
+      'http-user-agent' => 'clash.meta/1.19.33',
+      'exclude-filter' => excl,
+      'override' => override,
+      'health-check' => hc
+    }
+    providers[name]['proxy'] = dl_proxy if !dl_proxy.empty?
+  end
+end
+
+old = v['proxy-providers'].is_a?(Hash) ? v['proxy-providers'].keys.map(&:to_s) : []
+v['x-use'].replace(names) if v['x-use'].is_a?(Array)
+v['proxy-groups'] = [] if !v['proxy-groups'].is_a?(Array)
+v['proxy-groups'].each do |g|
+  next unless g.is_a?(Hash)
+  u = g['use']
+  next unless u.is_a?(Array)
+  us = u.map(&:to_s)
+  if sync_list.include?(g['name'].to_s) || (!old.empty? && (old - us).empty?)
+    g['use'] = names.dup
+  end
+end
+if ensure_probe
+  ['_节点探测', '_出口探测'].each do |pn|
+    found = v['proxy-groups'].any? { |g| g.is_a?(Hash) && g['name'].to_s == pn }
+    v['proxy-groups'] << { 'name' => pn, 'type' => 'select', 'hidden' => true, 'proxies' => ['DIRECT'], 'use' => names.dup } unless found
+  end
+  v['listeners'] = [] if !v['listeners'].is_a?(Array)
+  want_l = [
+    { 'name' => 'egress-probe', 'type' => 'mixed', 'port' => 17891, 'listen' => '127.0.0.1', 'proxy' => '_出口探测' },
+    { 'name' => 'egress-direct', 'type' => 'mixed', 'port' => 17892, 'listen' => '127.0.0.1', 'proxy' => 'DIRECT' }
+  ]
+  want_l.each do |wl|
+    found = v['listeners'].any? { |l| l.is_a?(Hash) && l['name'].to_s == wl['name'] }
+    v['listeners'] << wl unless found
+  end
+end
+v['proxy-providers'] = providers
+File.write(out, YAML.dump(v))
+'''
+RUBY_STATS = r'''
+require 'yaml'
+v = YAML.load_file(ARGV[0], aliases: true)
+pp = v['proxy-providers'].is_a?(Hash) ? v['proxy-providers'] : {}
+puts "providers=#{pp.keys.map(&:to_s).join(',')}"
+puts "groups=#{v['proxy-groups'].is_a?(Array) ? v['proxy-groups'].length : 0}"
+puts "rules=#{v['rules'].is_a?(Array) ? v['rules'].length : 0}"
+puts "use=#{pp.keys.map(&:to_s).join(',')}"
+puts "inline_providers=#{pp.values.count { |p| p.is_a?(Hash) && p['payload'].is_a?(Array) }}"
+'''
+def run(args, **kw):
+    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kw)
+
+def uci_get(path, default=''):
+    r = run(['uci', '-q', 'get', path])
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else default
+
+def uci_sections(kind):
+    r = run(['uci', '-q', 'show', PKG])
+    ids = []
+    pat = re.compile(r'^%s\.@%s\[(\d+)\]=%s$' % (re.escape(PKG), re.escape(kind), re.escape(kind)))
+    for line in r.stdout.splitlines():
+        m = pat.match(line)
+        if m: ids.append(int(m.group(1)))
+    out = []
+    for i in sorted(ids):
+        sid = '@%s[%d]' % (kind, i)
+        row = {'sid': sid}
+        r2 = run(['uci', '-q', 'show', '%s.%s' % (PKG, sid)])
+        for line in r2.stdout.splitlines():
+            if '=' not in line: continue
+            k, val = line.split('=', 1)
+            key = k.rsplit('.', 1)[-1]
+            if key == 'url' and val.startswith("'"):
+                vals = re.findall(r"'((?:[^'\\]|\\.)*)'", val)
+                row[key] = vals if vals else [val.strip("'")]
+            else:
+                row[key] = val[1:-1] if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"" else val
+        if row.get('name'): out.append(row)
+    return out
+
+def subscriptions():
+    result = []
+    for row in uci_sections(TYPE):
+        u = row.get('url', '')
+        if isinstance(u, list): u = u[0] if u else ''
+        result.append({
+            'sid': row.get('sid', ''),
+            'name': row.get('name', ''),
+            'url': u,
+            'path': row.get('path', ''),
+            'ipver': row.get('ipver', 'dual') or 'dual',
+            'download_proxy': row.get('download_proxy', 'DIRECT') or 'DIRECT',
+            'hc_interval': row.get('hc_interval', ''),
+            'exclude_extra': row.get('exclude_extra', ''),
+            'inline_b64': row.get('inline_b64', '')
+        })
+    return result
+
+def uci_add(kind):
+    r = run(['uci', 'add', PKG, kind])
+    return r.stdout.strip()
+
+def uci_set(sid, key, value):
+    return run(['uci', '-q', 'set', '%s.%s.%s=%s' % (PKG, sid, key, value)]).returncode
+
+def uci_add_list(sid, key, value):
+    return run(['uci', '-q', 'add_list', '%s.%s.%s=%s' % (PKG, sid, key, value)]).returncode
+
+def uci_delete(sid):
+    return run(['uci', '-q', 'delete', '%s.%s' % (PKG, sid)]).returncode
+
+def uci_commit():
+    run(['uci', 'commit', PKG])
+
+def active_config():
+    cfg = uci_get('openclash.config.config_path')
+    if cfg and os.path.isfile(cfg): return cfg
+    for name in sorted(os.listdir(CFG_DIR)):
+        if name.endswith(('.yaml', '.yml')) and '.bak' not in name:
+            return os.path.join(CFG_DIR, name)
+    return ''
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False))
+
+def fail(msg):
+    emit({'status': 'error', 'message': str(msg)[:500]})
+    return 1
+
+def core_bin():
+    for p in (CORE, '/etc/openclash/core/clash_meta'):
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return CORE
+
+def rebuild(subs, apply=True, out_override=None, allow_empty=False):
+    if not subs and not allow_empty:
+        raise RuntimeError('订阅列表为空，已拒绝重建以保护现有 proxy-providers（防止误清空全部节点）')
+    cfg = active_config()
+    if not cfg or not os.path.isfile(cfg):
+        raise RuntimeError('找不到生效配置文件（openclash.config.config_path）')
+    fd, data_path = tempfile.mkstemp(prefix='ocsubs-data-', suffix='.txt')
+    inline_files = []
+    payload = []
+    for s in subs:
+        row = dict(s)
+        if row.get('inline_b64'):
+            fd2, p = tempfile.mkstemp(prefix='ocsubs-inline-', suffix='.yaml')
+            with os.fdopen(fd2, 'wb') as f2:
+                f2.write(base64.b64decode(row['inline_b64']))
+            inline_files.append(p)
+            row['inline_path'] = p
+        else:
+            row['inline_path'] = ''
+        payload.append(row)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        for s in payload:
+            vals = [s.get(k, '') for k in ('name', 'url', 'path', 'ipver', 'inline_path',
+                                           'download_proxy', 'hc_interval', 'exclude_extra')]
+            vals = [str(x).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ') for x in vals]
+            f.write('\t'.join(vals) + '\n')
+    fd, rb_path = tempfile.mkstemp(prefix='ocsubs-ruby-', suffix='.rb')
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(RUBY_REBUILD)
+    hc_base = uci_get('openclash.ocsub.hc_base', '900') or '900'
+    hc_step = uci_get('openclash.ocsub.hc_step', '120') or '120'
+    prefix_flag = '1' if uci_get('openclash.ocsub.prefix_nodes', '1') != '0' else '0'
+    sync_groups = list(DEFAULT_SYNC_GROUPS)
+    extra_groups = run(['uci', '-q', 'get', 'openclash.ocsub.sync_groups']).stdout.split()
+    for g in extra_groups:
+        if g and g not in sync_groups:
+            sync_groups.append(g)
+    ensure_probe = '1' if uci_get('openclash.ocsub.ensure_probe_groups', '0') == '1' else '0'
+    sfd, sync_path = tempfile.mkstemp(prefix='ocsubs-sync-', suffix='.txt')
+    with os.fdopen(sfd, 'w', encoding='utf-8', newline='\n') as sf:
+        sf.write('\n'.join(sync_groups) + '\n')
+    out = out_override
+    if not out:
+        ofd, out = tempfile.mkstemp(prefix='ocsubs-out-', suffix='.yaml')
+        os.close(ofd)
+    try:
+        r = run(['ruby', '-ryaml', '-I', RUBY_LOAD, '-E', 'UTF-8', rb_path, cfg, data_path, out,
+                 sync_path, str(hc_base), str(hc_step), prefix_flag, ensure_probe], timeout=120)
+        if r.returncode != 0:
+            raise RuntimeError('重建失败: ' + (r.stderr or r.stdout or '').strip()[:300])
+        env = os.environ.copy()
+        env['SAFE_PATHS'] = '/etc/openclash:/usr/share/openclash:/www:/etc/ssl'
+        t = subprocess.run([core_bin(), '-d', '/etc/openclash', '-t', '-f', out],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, timeout=120)
+        if t.returncode != 0:
+            raise RuntimeError('内核校验失败: ' + (t.stderr or t.stdout or '')[-300:])
+        r2 = run(['ruby', '-ryaml', '-I', RUBY_LOAD, '-E', 'UTF-8', '-e', RUBY_STATS, out], timeout=30)
+        stats = {}
+        if r2.returncode == 0:
+            for line in r2.stdout.splitlines():
+                if '=' in line:
+                    k, v = line.split('=', 1)
+                    stats[k] = v.split(',') if (k in ('providers', 'use') and v) else ([] if k in ('providers', 'use') else v)
+        restarted = False
+        sub_changed = False
+        unchanged_cfg = False
+        if apply:
+            # 串行化所有 apply 重建，防止两个并发 rebuild 交错写 YAML/UCI 或重复重启内核
+            with open('/tmp/ocsubs-rebuild.lock', 'w') as _lk:
+                fcntl.flock(_lk, fcntl.LOCK_EX)
+                unchanged_cfg = yaml_same(cfg, out)
+                if not unchanged_cfg:
+                    bdir = BACKUP_DIR
+                    os.makedirs(bdir, exist_ok=True)
+                    stamp = time.strftime('%Y%m%d-%H%M%S')
+                    shutil.copyfile(cfg, os.path.join(bdir, os.path.basename(cfg) + '.bak-ocsubs'))
+                    shutil.copyfile(cfg, os.path.join(bdir, '%s.bak-ocsubs-%s' % (os.path.basename(cfg), stamp)))
+                    try:
+                        baks = sorted(x for x in os.listdir(bdir) if '.bak-ocsubs-' in x)
+                        for old_b in baks[:-10]:
+                            try:
+                                os.unlink(os.path.join(bdir, old_b))
+                            except OSError:
+                                pass
+                    except OSError:
+                        pass
+                    # 同分区临时文件 + os.replace 原子替换（避免跨文件系统半写状态）
+                    tmp_cfg = cfg + '.ocsubs-tmp'
+                    shutil.copyfile(out, tmp_cfg)
+                    os.chmod(tmp_cfg, 0o644)
+                    os.replace(tmp_cfg, cfg)
+                try:
+                    os.unlink(out)
+                except OSError:
+                    pass
+                sub_changed = refresh_subscribe_info(subs, cfg)
+                # 仅当生效 YAML 真正变化且允许自动重启时才重启内核
+                auto_restart = uci_get('openclash.ocsub.auto_restart', '1') != '0'
+                if not unchanged_cfg and auto_restart:
+                    restarted = schedule_restart_once()
+        return {'config': cfg, 'out': out, 'stats': stats,
+                'unchanged': unchanged_cfg, 'restarted': restarted, 'sub_changed': sub_changed}
+    finally:
+        for p in (data_path, rb_path, sync_path, out) + tuple(inline_files):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+
+def yaml_same(a, b):
+    """用 Ruby 解析后比较结构化内容（忽略键书写顺序/引号差异），完全一致返回 True。"""
+    try:
+        r = run(['ruby', '-ryaml', '-e', 'puts(YAML.load_file(ARGV[0], aliases: true) == YAML.load_file(ARGV[1], aliases: true))', a, b], timeout=30)
+        return r.stdout.strip() == 'true'
+    except Exception:
+        return False
+
+RESTART_ONCE_PY = r'''
+import fcntl, subprocess, sys
+fd = open('/tmp/ocsubs-restart.lock', 'w')
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(0)
+try:
+    subprocess.run(['/etc/init.d/openclash', 'restart'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240)
+except Exception:
+    pass
+'''
+
+def schedule_restart_once():
+    """通过非阻塞文件锁保证任意时刻最多一个 OpenClash 重启流程，杜绝并发重复 restart。"""
+    subprocess.Popen(['/usr/bin/python3', '-c', RESTART_ONCE_PY],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True
+
+def refresh_subscribe_info(subs, cfg_path=None):
+    """维护 OpenClash 原生 subscribe_info（幂等）。
+
+    默认 openclash.ocsub.subscribe_info_sync='active'：只更新当前生效配置对应 name 的那一段，
+    不覆盖同目录其他 YAML 配置的订阅列表。设为 'all' 才同步到所有配置，设为 'off' 关闭。
+    """
+    mode = uci_get('openclash.ocsub.subscribe_info_sync', 'active') or 'active'
+    if mode == 'off':
+        return False
+    urls = []
+    for s in subs:
+        u = (s.get('url') or '').split('#', 1)[0].strip()
+        if u:
+            urls.append('%s#name=%s' % (u, s.get('name') or ''))
+    rows = uci_sections('subscribe_info')
+    if mode != 'all':
+        # active 模式按 sid 精确更新当前配置对应段，不重排、不改动其他配置的原生订阅段
+        cp = cfg_path or active_config()
+        stem = os.path.splitext(os.path.basename(cp or ''))[0]
+        if not stem:
+            return False
+        matched = [r for r in rows if r.get('name') == stem]
+        if not matched:
+            sid = uci_add('subscribe_info')
+            if not sid:
+                return False
+            uci_set(sid, 'name', stem)
+            for u in urls:
+                uci_add_list(sid, 'url', u)
+            uci_commit()
+            return True
+        changed = False
+        for row in matched:
+            cur_u = row.get('url', [])
+            if isinstance(cur_u, str):
+                cur_u = [cur_u] if cur_u else []
+            if list(cur_u) != list(urls):
+                sid = row['sid']
+                run(['uci', '-q', 'delete', '%s.%s.url' % (PKG, sid)])
+                for u in urls:
+                    uci_add_list(sid, 'url', u)
+                changed = True
+        if changed:
+            uci_commit()
+        return changed
+
+    desired = []
+    for name in sorted(os.listdir(CFG_DIR)):
+        if name.endswith(('.yaml', '.yml')) and '.bak' not in name:
+            desired.append((os.path.splitext(name)[0], list(urls)))
+    existing = []
+    for row in rows:
+        u = row.get('url', [])
+        if isinstance(u, str):
+            u = [u] if u else []
+        existing.append((row.get('name', ''), list(u)))
+    if existing == desired:
+        return False
+    overlap = min(len(rows), len(desired))
+    for i in range(overlap):
+        if existing[i] == desired[i]:
+            continue
+        sid = rows[i]['sid']
+        name, ulist = desired[i]
+        uci_set(sid, 'name', name)
+        run(['uci', '-q', 'delete', '%s.%s.url' % (PKG, sid)])
+        for u in ulist:
+            uci_add_list(sid, 'url', u)
+    for i in range(len(rows) - 1, overlap - 1, -1):
+        uci_delete(rows[i]['sid'])
+    for i in range(overlap, len(desired)):
+        name, ulist = desired[i]
+        sid = uci_add('subscribe_info')
+        if not sid:
+            continue
+        uci_set(sid, 'name', name)
+        for u in ulist:
+            uci_add_list(sid, 'url', u)
+    uci_commit()
+    return True
+
+def valid_name(name):
+    return bool(name) and len(name) <= 32 and not re.search(r'[\s|"\']', name)
+
+def do_add(data):
+    name = (data.get('name') or '').strip()
+    url = (data.get('url') or '').strip()
+    dl_proxy = (data.get('download_proxy') or 'DIRECT').strip() or 'DIRECT'
+    if not valid_name(name):
+        return fail('名称不能为空、长度需 ≤32，且不能包含空格/引号/竖线')
+    if not url.startswith(('http://', 'https://')):
+        return fail('订阅链接必须以 http(s):// 开头')
+    old = subscriptions()
+    if any(s['name'] == name for s in old):
+        return fail('订阅已存在: ' + name)
+    sid = uci_add(TYPE)
+    if not sid:
+        return fail('UCI 写入失败')
+    uci_set(sid, 'name', name)
+    uci_set(sid, 'url', url)
+    uci_set(sid, 'path', './proxy_provider/%s.yaml' % name)
+    uci_set(sid, 'ipver', 'dual')
+    uci_set(sid, 'download_proxy', dl_proxy)
+    uci_set(sid, 'hc_interval', '')
+    uci_set(sid, 'exclude_extra', '')
+    uci_set(sid, 'inline_b64', '')
+    uci_commit()
+    try:
+        rebuild(subscriptions(), apply=True)
+    except Exception as e:
+        uci_delete(sid)
+        uci_commit()
+        try:
+            rebuild(old, apply=True)
+        except Exception:
+            pass
+        return fail(e)
+    return emit({'status': 'ok', 'message': '已添加 ' + name + '（配置有变化时将在后台重启 OpenClash）'}) or 0
+
+
+def _restore_row(row):
+    sid = uci_add(TYPE)
+    if not sid:
+        return
+    for k in SUB_UCI_KEYS:
+        if row.get(k):
+            uci_set(sid, k, row[k])
+    uci_commit()
+
+
+def do_remove(data):
+    name = (data.get('name') or '').strip()
+    old = subscriptions()
+    hit = [s for s in old if s['name'] == name]
+    if not hit:
+        return fail('订阅不存在: ' + name)
+    row = hit[0]
+    uci_delete(row['sid'])
+    uci_commit()
+    try:
+        rebuild(subscriptions(), apply=True, allow_empty=True)
+    except Exception as e:
+        _restore_row(row)
+        try:
+            rebuild(old, apply=True)
+        except Exception:
+            pass
+        return fail(e)
+    return emit({'status': 'ok', 'message': '已删除 ' + name}) or 0
+
+
+def do_edit(data):
+    name = (data.get('name') or '').strip()
+    newname = (data.get('newname') or '').strip() or name
+    newurl = (data.get('newurl') or '').strip()
+    old = subscriptions()
+    hit = [s for s in old if s['name'] == name]
+    if not hit:
+        return fail('订阅不存在: ' + name)
+    row = hit[0]
+    if not valid_name(newname):
+        return fail('名称不能为空、长度需 ≤32，且不能包含空格/引号/竖线')
+    if newname != name and any(s['name'] == newname for s in old):
+        return fail('名称已存在: ' + newname)
+    if newurl and not newurl.startswith(('http://', 'https://')):
+        return fail('订阅链接必须以 http(s):// 开头')
+    uci_set(row['sid'], 'name', newname)
+    if newurl:
+        uci_set(row['sid'], 'url', newurl)
+    if newname != name and not (row.get('path') and row.get('path') != './proxy_provider/%s.yaml' % name):
+        uci_set(row['sid'], 'path', './proxy_provider/%s.yaml' % newname)
+    uci_commit()
+    try:
+        rebuild(subscriptions(), apply=True)
+    except Exception as e:
+        for k in SUB_UCI_KEYS:
+            if row.get(k):
+                uci_set(row['sid'], k, row[k])
+        uci_commit()
+        try:
+            rebuild(old, apply=True)
+        except Exception:
+            pass
+        return fail(e)
+    return emit({'status': 'ok', 'message': '已修改 %s -> %s' % (name, newname)}) or 0
+
+
+def _clean_sub_name(raw, fallback):
+    s = str(raw or '').strip()
+    for ch in ('\t', '\r', '\n', ' ', '"', "'", '|', '/', '\\'):
+        s = s.replace(ch, '_')
+    s = re.sub(r'[^0-9A-Za-z_一-鿿()-]', '', s)
+    return s[:32] or fallback
+
+
+def do_import(data):
+    """将 OpenClash 原生 subscribe_info 中的订阅 URL 导入为 ocsub（幂等去重，单次重建）。"""
+    existing = subscriptions()
+    used_names = set(s['name'] for s in existing)
+    used_urls = set((s.get('url') or '').split('#', 1)[0].strip() for s in existing)
+    imported = []
+    skipped = 0
+    seen_batch = set()
+    for row in uci_sections('subscribe_info'):
+        urls = row.get('url', [])
+        if isinstance(urls, str):
+            urls = [urls] if urls else []
+        for item in urls:
+            item = str(item or '').strip()
+            if not item.startswith(('http://', 'https://')):
+                skipped += 1
+                continue
+            base_url, _, frag = item.partition('#')
+            base_url = base_url.strip()
+            hint = ''
+            for part in frag.split('&'):
+                if part.startswith('name='):
+                    hint = urllib.parse.unquote(part[5:])
+                    break
+            if base_url in used_urls or base_url in seen_batch:
+                skipped += 1
+                continue
+            fallback = 'sub-%d' % (len(used_names) + 1)
+            host = urllib.parse.urlparse(base_url).hostname or ''
+            base_name = _clean_sub_name(hint or host or fallback, fallback)
+            cand = base_name
+            n = 2
+            while cand in used_names:
+                suffix = '-%d' % n
+                cand = base_name[:32 - len(suffix)] + suffix
+                n += 1
+            used_names.add(cand)
+            seen_batch.add(base_url)
+            sid = uci_add(TYPE)
+            if not sid:
+                continue
+            uci_set(sid, 'name', cand)
+            uci_set(sid, 'url', base_url)
+            uci_set(sid, 'path', './proxy_provider/%s.yaml' % cand)
+            uci_set(sid, 'ipver', 'dual')
+            uci_set(sid, 'download_proxy', 'DIRECT')
+            uci_set(sid, 'hc_interval', '')
+            uci_set(sid, 'exclude_extra', '')
+            uci_set(sid, 'inline_b64', '')
+            imported.append(cand)
+    if not imported:
+        return emit({'status': 'ok', 'imported': 0, 'skipped': skipped, 'names': [],
+                     'message': '没有可导入的新订阅（%d 条已存在或无效）' % skipped}) or 0
+    uci_commit()
+    try:
+        result = rebuild(subscriptions(), apply=True)
+    except Exception as e:
+        # 导入失败时回滚本次新增的 ocsub 段
+        for s in subscriptions():
+            if s['name'] in imported:
+                uci_delete(s['sid'])
+        uci_commit()
+        return fail('导入后重建失败，已回滚本次导入：' + str(e))
+    msg = '已导入 %d 条订阅（跳过 %d 条重复/无效）' % (len(imported), skipped)
+    if result.get('restarted'):
+        msg += '，正在后台重启 OpenClash 生效'
+    elif result.get('unchanged'):
+        msg += '，当前配置无实质变化'
+    emit({'status': 'ok', 'imported': len(imported), 'skipped': skipped, 'names': imported,
+          'restarted': bool(result.get('restarted')), 'message': msg})
+    return 0
+
+
+def main():
+    argv = sys.argv
+    if len(argv) > 2 and argv[1] == 'call':
+        method = argv[2]
+    elif len(argv) > 1:
+        method = argv[1]
+    else:
+        method = ''
+    data = {}
+    if method in ('add', 'remove', 'edit', 'import'):
+        raw = sys.stdin.read()
+        try:
+            data = json.loads(raw) if raw.strip() else {}
+        except Exception:
+            data = {}
+    if method == 'list':
+        emit({'getlist': {}, 'add': {'name': '', 'url': ''}, 'remove': {'name': ''},
+              'edit': {'name': '', 'newname': '', 'newurl': ''}, 'sync': {}, 'preview': {}, 'import': {}})
+        return 0
+    if method == 'getlist':
+        emit({'subs': [{'name': s['name'], 'url': s['url']} for s in subscriptions()], 'status': 'ok'})
+        return 0
+    if method == 'add':
+        return do_add(data)
+    if method == 'remove':
+        return do_remove(data)
+    if method == 'edit':
+        return do_edit(data)
+    if method == 'import':
+        return do_import(data)
+    if method == 'sync':
+        try:
+            result = rebuild(subscriptions(), apply=True)
+        except Exception as e:
+            return fail(e)
+        if result.get('restarted'):
+            msg = '配置已更新，正在后台重启 OpenClash 使其生效'
+        elif result.get('unchanged'):
+            msg = '配置无实质变化，已跳过 OpenClash 重启'
+        else:
+            msg = '已写入配置（auto_restart=0，未自动重启，请手动重启 OpenClash 生效）'
+        emit({'status': 'ok', 'message': msg, 'stats': result['stats'], 'restarted': bool(result.get('restarted'))})
+        return 0
+    if method == 'preview':
+        try:
+            result = rebuild(subscriptions(), apply=False)
+        except Exception as e:
+            return fail(e)
+        emit({'status': 'ok', 'message': '预览校验通过', 'stats': result['stats'], 'preview': result['out']})
+        return 0
+    return fail('未知方法: ' + method)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

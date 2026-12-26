@@ -1,0 +1,211 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""订阅管家 CGI：状态读取、手动刷新、订阅增删改（对接 ocsubs）。"""
+import json
+import os
+import subprocess
+import re
+import sys
+import time
+
+STATE_FILE = "/tmp/sub-manager.json"
+HISTORY_FILE = "/tmp/sub-manager-history.json"
+CMD_FILE = "/tmp/sub-manager-cmd.json"
+OCSUBS = "/usr/libexec/rpcd/ocsubs"
+
+
+def require_luci_session():
+    """校验 LuCI 会话 Cookie 具备 OpenClash UCI 读取权限（防止局域网未登录直接调用 CGI）。"""
+    cookie = os.environ.get("HTTP_COOKIE") or ""
+    token = ""
+    for part in cookie.split(";"):
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if k in ("sysauth_https", "sysauth_http", "sysauth") and re.fullmatch(r"[0-9a-fA-F]{32}", v):
+            token = v
+            break
+    if not token:
+        return False
+    try:
+        payload = json.dumps({
+            "ubus_rpc_session": token,
+            "scope": "uci",
+            "object": "openclash",
+            "function": "read",
+        })
+        p = subprocess.run(["ubus", "-S", "call", "session", "access", payload],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+        if p.returncode != 0:
+            return False
+        d = json.loads(p.stdout.decode("utf-8", "replace") or "{}")
+        return d.get("access") is True
+    except Exception:
+        return False
+
+
+def check_origin():
+    origin = os.environ.get("HTTP_ORIGIN") or ""
+    host = os.environ.get("HTTP_HOST") or ""
+    if origin:
+        try:
+            from urllib.parse import urlparse
+            if urlparse(origin).netloc != host:
+                return False
+        except Exception:
+            return False
+    return True
+
+
+def respond(code, reason, obj):
+    body = json.dumps(obj, ensure_ascii=False)
+    sys.stdout.write("Status: %d %s\r\n" % (code, reason))
+    sys.stdout.write("Content-Type: application/json; charset=utf-8\r\n")
+    sys.stdout.write("Cache-Control: no-store\r\n\r\n")
+    sys.stdout.write(body + "\n")
+
+
+def read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else default
+    except Exception:
+        return default
+
+
+def ocsubs_ok(r):
+    return bool(r.get("status") == "ok" or r.get("ok") is True)
+
+
+def ocsubs_error(r, fallback):
+    if not isinstance(r, dict):
+        return str(fallback)
+    return str(r.get("error") or r.get("message") or fallback)
+
+
+def ocsubs(method, payload=None, timeout=None):
+    cmd = [OCSUBS] + ([method] if method else [])
+    data = json.dumps(payload or {}).encode("utf-8")
+    if timeout is None:
+        timeout = 30 if method in ("getlist", "preview") else 150
+    try:
+        p = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=timeout)
+        out = p.stdout.decode("utf-8", "replace").strip()
+        try:
+            return json.loads(out)
+        except Exception:
+            return {"ok": False, "error": out[:200] or p.stderr.decode("utf-8", "replace")[:200]}
+    except Exception as ex:
+        return {"ok": False, "error": str(ex)}
+
+
+def main():
+    method = os.environ.get("REQUEST_METHOD", "GET").upper()
+    if method != "POST":
+        return respond(405, "Method Not Allowed", {"ok": False, "error": "仅支持 POST"})
+    ctype = os.environ.get("CONTENT_TYPE", "")
+    if not ctype.lower().startswith("application/json"):
+        return respond(415, "Unsupported Media Type", {"ok": False, "error": "仅接受 application/json"})
+    if not check_origin():
+        return respond(403, "Forbidden", {"ok": False, "error": "来源校验失败（拒绝跨站请求）"})
+    if not require_luci_session():
+        return respond(401, "Unauthorized", {"ok": False, "auth_required": True,
+                       "error": "未登录或 LuCI 会话已过期：请先在浏览器登录 LuCI（/cgi-bin/luci），再刷新本页面"})
+    try:
+        ln = int(os.environ.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        ln = 0
+    if ln > 4096:
+        return respond(413, "Payload Too Large", {"ok": False, "error": "请求过大"})
+    try:
+        req = json.loads(sys.stdin.buffer.read(ln).decode("utf-8") or "{}")
+    except Exception:
+        return respond(400, "Bad Request", {"ok": False, "error": "请求格式错误"})
+    action = str(req.get("action") or "")
+
+    if action == "status":
+        st = read_json(STATE_FILE, {"subs": [], "updated": 0})
+        hist = read_json(HISTORY_FILE, {"items": []})
+        return respond(200, "OK", {"ok": True, "state": st, "history": hist.get("items", [])})
+
+    if action == "list_raw":
+        r = ocsubs("getlist", {})
+        subs = r.get("subs") if isinstance(r, dict) else None
+        ok = ocsubs_ok(r)
+        return respond(200 if ok else 500, "OK", {"ok": ok, "subs": subs or [],
+                       "error": None if ok else ocsubs_error(r, "读取订阅失败")})
+
+    if action == "refresh":
+        tmp = CMD_FILE + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"action": "refresh", "ts": int(time.time())}, f)
+            os.replace(tmp, CMD_FILE)
+        except OSError as ex:
+            return respond(500, "Internal Server Error", {"ok": False, "error": str(ex)})
+        return respond(200, "OK", {"ok": True, "message": "已触发刷新，约数秒后更新"})
+
+    if action == "add":
+        name = str(req.get("name") or "").strip()
+        url = str(req.get("url") or "").strip()
+        if not name or not url:
+            return respond(400, "Bad Request", {"ok": False, "error": "名称和链接不能为空"})
+        r = ocsubs("add", {"name": name, "url": url})
+        ok = ocsubs_ok(r)
+        return respond(200, "OK", {"ok": ok, "error": None if ok else ocsubs_error(r, "添加订阅失败"), "result": r,
+                                   "message": (r.get("message") if ok and isinstance(r, dict) and r.get("message") else "已添加订阅 %s" % name)})
+
+    if action == "remove":
+        name = str(req.get("name") or "").strip()
+        if not name:
+            return respond(400, "Bad Request", {"ok": False, "error": "名称不能为空"})
+        r = ocsubs("remove", {"name": name})
+        ok = ocsubs_ok(r)
+        return respond(200, "OK", {"ok": ok, "error": None if ok else ocsubs_error(r, "删除订阅失败"), "result": r,
+                                   "message": "已删除订阅 %s" % name})
+
+    if action == "edit":
+        name = str(req.get("name") or "").strip()
+        newname = str(req.get("newname") or "").strip()
+        newurl = str(req.get("newurl") or "").strip()
+        if not name:
+            return respond(400, "Bad Request", {"ok": False, "error": "名称不能为空"})
+        payload = {"name": name}
+        if newname:
+            payload["newname"] = newname
+        if newurl:
+            payload["newurl"] = newurl
+        r = ocsubs("edit", payload)
+        ok = ocsubs_ok(r)
+        return respond(200, "OK", {"ok": ok, "error": None if ok else ocsubs_error(r, "修改订阅失败"), "result": r,
+                                   "message": "已修改订阅 %s" % name})
+
+    if action == "import_openclash":
+        r = ocsubs("import", {})
+        ok = ocsubs_ok(r)
+        return respond(200 if ok else 500, "OK", {
+            "ok": ok, "imported": r.get("imported", 0) if isinstance(r, dict) else 0,
+            "skipped": r.get("skipped", 0) if isinstance(r, dict) else 0,
+            "error": None if ok else ocsubs_error(r, "导入失败"),
+            "message": (r.get("message") if isinstance(r, dict) and r.get("message") else None) or
+                       ("已导入订阅" if ok else "导入失败"),
+        })
+
+    if action == "rebuild":
+        r = ocsubs("sync", {})
+        ok = bool(r.get("status") == "ok" or r.get("ok", False))
+        msg = (r.get("message") if ok and r.get("message") else "已触发配置重建")
+        return respond(200, "OK", {"ok": ok, "error": None if ok else ocsubs_error(r, "重建失败"),
+                                   "result": r, "message": msg})
+
+    return respond(400, "Bad Request", {"ok": False, "error": "未知操作"})
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as ex:
+        respond(500, "Internal Server Error", {"ok": False, "error": str(ex)[:160]})

@@ -1,0 +1,241 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""订阅管家守护：动态采集所有 ocsub 订阅的节点数/存活/流量/到期，记录节点数变化。"""
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+
+_EP = {"ts": 0, "base": "http://127.0.0.1:9090", "secret": ""}
+STATE_FILE = "/tmp/sub-manager.json"
+HISTORY_FILE = "/tmp/sub-manager-history.json"
+CMD_FILE = "/tmp/sub-manager-cmd.json"
+LOG_FILE = "/tmp/log/sub-manager.log"
+INTERVAL = 60
+HISTORY_MAX = 60
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+running = True
+
+
+def log(msg):
+    line = "%s %s" % (time.strftime("%m-%d %H:%M:%S"), msg)
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def endpoint(refresh=False):
+    """从 OpenClash 生效配置动态读取 external-controller 端口与 secret（不写死密钥）。"""
+    if not refresh and time.time() - _EP["ts"] < 60:
+        return _EP["base"], _EP["secret"]
+    port, secret = 9090, ""
+    path = ""
+    try:
+        path = subprocess.check_output(
+            ["uci", "-q", "get", "openclash.config.config_path"], timeout=5
+        ).decode("utf-8", "replace").strip()
+    except Exception:
+        path = ""
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    s = line.strip()
+                    if s.startswith("secret:"):
+                        secret = s.split(":", 1)[1].strip().strip("\"'")
+                    elif s.startswith("external-controller:"):
+                        v = s.split(":", 1)[1].strip().strip("'\"")
+                        if ":" in v:
+                            port = int(v.rsplit(":", 1)[1])
+                        elif v.isdigit():
+                            port = int(v)
+        except Exception:
+            pass
+    _EP.update({"ts": time.time(), "base": "http://127.0.0.1:%d" % port, "secret": secret})
+    return _EP["base"], _EP["secret"]
+
+
+def _api_once(base, secret, path):
+    req = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + secret})
+    with opener.open(req, timeout=8) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def api(path):
+    base, secret = endpoint(False)
+    try:
+        return _api_once(base, secret, path)
+    except Exception:
+        base, secret = endpoint(True)
+        return _api_once(base, secret, path)
+
+
+def uci_subs():
+    """读取 openclash.@ocsub[N] 订阅段。"""
+    try:
+        raw = subprocess.check_output(["uci", "show", "openclash"], timeout=8).decode("utf-8", "replace")
+    except Exception:
+        return []
+    import re
+    groups = {}
+    for line in raw.splitlines():
+        if "openclash.@ocsub[" not in line:
+            continue
+        try:
+            left, val = line.split("=", 1)
+            m = re.match(r"openclash\.@ocsub\[(\d+)\](?:\.(.+))?$", left)
+            if not m:
+                continue
+            idx = int(m.group(1))
+            key = m.group(2) or "_section"
+            groups.setdefault(idx, {})[key] = val.strip().strip("'")
+        except Exception:
+            continue
+    out = []
+    for idx in sorted(groups):
+        d = groups[idx]
+        if d.get("name") and d.get("url"):
+            out.append({"name": d["name"], "url": d["url"], "path": d.get("path", ""),
+                        "ipver": d.get("ipver", "")})
+    return out
+
+
+def mask_url(url):
+    """脱敏 URL 中的 token/key，页面只展示可识别的来源。"""
+    import re
+    u = re.sub(r"([?&](?:token|key|secret|skt|sub|OwO|access_token|auth|password)=)[^&]+", r"\1***", str(url), flags=re.I)
+    u = re.sub(r"(/s/|/sub/|/api/[^/]+/)[^/?]+", r"\1***", u)
+    return u[:120]
+
+
+def load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else default
+    except Exception:
+        return default
+
+
+def write_json(path, obj, mode=0o644):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def collect(force=False):
+    subs = uci_subs()
+    providers = {}
+    try:
+        data = api("/providers/proxies")
+        providers = data.get("providers", {}) or {}
+    except Exception as ex:
+        log("API error: %s" % ex)
+        return None
+    prev = load_json(STATE_FILE, {})
+    prev_map = {x.get("name"): x for x in (prev.get("subs") or [])}
+    results = []
+    changes = []
+    now = int(time.time())
+    for s in subs:
+        name = s["name"]
+        p = providers.get(name) or {}
+        proxies = p.get("proxies") or []
+        alive = 0
+        delays = []
+        for n in proxies:
+            if not isinstance(n, dict):
+                continue
+            if n.get("alive"):
+                alive += 1
+            extra = n.get("extra") or {}
+            for _url, info in extra.items():
+                if not isinstance(info, dict):
+                    continue
+                for h in (info.get("history") or [])[-3:]:
+                    if isinstance(h, dict) and h.get("delay"):
+                        delays.append(int(h["delay"]))
+        info = p.get("subscriptionInfo") or {}
+        total = info.get("Total") or 0
+        used = (info.get("Upload") or 0) + (info.get("Download") or 0)
+        pct = round(used / total * 100, 1) if total else None
+        expire = info.get("Expire") or 0
+        prev_item = prev_map.get(name) or {}
+        old_nodes = prev_item.get("nodes")
+        new_nodes = len(proxies)
+        delta = None
+        if old_nodes is not None and new_nodes != old_nodes:
+            delta = new_nodes - old_nodes
+            changes.append({"ts": now, "time": time.strftime("%F %T"), "name": name,
+                            "old": old_nodes, "new": new_nodes, "delta": delta})
+            log("node change %s: %s -> %s" % (name, old_nodes, new_nodes))
+        results.append({
+            "name": name,
+            "url_masked": mask_url(s.get("url", "")),
+            "path": s.get("path", ""),
+            "ipver": s.get("ipver", ""),
+            "nodes": new_nodes,
+            "alive": alive,
+            "avg_delay": round(sum(delays) / len(delays), 1) if delays else None,
+            "used": used,
+            "total": total,
+            "percent": pct,
+            "expire": expire,
+            "updated_at": str(p.get("updatedAt") or "")[:19].replace("T", " "),
+            "node_delta": delta,
+        })
+    state = {"updated": now, "updated_str": time.strftime("%F %T"), "subs": results,
+             "changes": changes}
+    write_json(STATE_FILE, state)
+    if changes:
+        hist = load_json(HISTORY_FILE, {"items": []})
+        items = hist.get("items") or []
+        for c in changes:
+            items.insert(0, c)
+        hist["items"] = items[:HISTORY_MAX]
+        write_json(HISTORY_FILE, hist)
+    return state
+
+
+def process_cmd():
+    cmd = load_json(CMD_FILE, {})
+    if not cmd:
+        return
+    try:
+        os.remove(CMD_FILE)
+    except OSError:
+        pass
+    if cmd.get("action") == "refresh":
+        collect(force=True)
+        log("manual refresh")
+
+
+def main():
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: setattr(sys.modules[__name__], "running", False))
+    signal.signal(signal.SIGINT, lambda *_: setattr(sys.modules[__name__], "running", False))
+    os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+    log("start")
+    collect(force=True)
+    while running:
+        process_cmd()
+        collect()
+        for _ in range(INTERVAL):
+            if not running:
+                break
+            time.sleep(1)
+    log("stop")
+
+
+if __name__ == "__main__":
+    main()

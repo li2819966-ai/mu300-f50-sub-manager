@@ -1,0 +1,15 @@
+{
+  "admin/vpn/sub-manager": {
+    "title": "订阅管家",
+    "order": 2,
+    "action": {
+      "type": "view",
+      "path": "sub-manager/status"
+    },
+    "depends": {
+      "fs": {
+        "/usr/sbin/sub-manager": "executable"
+      }
+    }
+  }
+}

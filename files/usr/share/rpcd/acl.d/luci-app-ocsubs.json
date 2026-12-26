@@ -1,0 +1,23 @@
+{
+  "luci-app-ocsubs": {
+    "description": "OpenClash 多订阅管家",
+    "read": {
+      "ubus": {
+        "ocsubs": [
+          "getlist"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "ocsubs": [
+          "add",
+          "remove",
+          "edit",
+          "sync",
+          "import"
+        ]
+      }
+    }
+  }
+}

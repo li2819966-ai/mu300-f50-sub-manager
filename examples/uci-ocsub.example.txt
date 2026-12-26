@@ -1,0 +1,22 @@
+# 示例：UCI 订阅段（通常直接由订阅管家页面增删改自动生成，无需手写）
+# 文件位置：/etc/config/openclash
+#
+# config ocsub
+# 	option name '机场A'
+# 	option url 'https://example-a.com/s/xxxx'
+# 	option path './proxy_provider/机场A.yaml'
+# 	option ipver 'dual'
+# 	option download_proxy 'DIRECT'   # 拉取该订阅链接走 DIRECT 还是某个代理组（如 '节点选择'）
+# 	option hc_interval ''            # 可选：单独指定健康检查周期秒数；留空按 hc_base + 序号*hc_step
+# 	option exclude_extra ''          # 可选：该订阅额外排除节点的正则（追加到通用信息节点过滤词之后）
+#
+# 全局可选设置段（注意类型是 ocsub_settings，不要和订阅类型 ocsub 同名）：
+# uci -q get openclash.ocsub >/dev/null || uci set openclash.ocsub=ocsub_settings
+# uci set openclash.ocsub.hc_base=900                  # 第一家 provider 健康检查周期（秒，默认 900）
+# uci set openclash.ocsub.hc_step=120                  # 后续每家递增秒数（默认 120，防止同时全量测速风暴）
+# uci set openclash.ocsub.prefix_nodes=1               # 节点名前加「订阅名-」前缀防跨机场重名（默认 1）
+# uci set openclash.ocsub.auto_restart=1               # YAML 变化时后台重启 OpenClash；0=只写文件不重启（默认 1）
+# uci set openclash.ocsub.subscribe_info_sync='active' # active(默认，只同步当前生效配置的 subscribe_info)/all/off
+# uci set openclash.ocsub.ensure_probe_groups=0        # 1=重建时自动补齐 _节点探测/_出口探测 组和 listeners 17891/17892
+# uci add_list openclash.ocsub.sync_groups='智能选择'  # 额外强制同步 provider 列表的策略组名（可多条）
+# uci commit openclash

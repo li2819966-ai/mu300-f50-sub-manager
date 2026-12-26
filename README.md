@@ -119,17 +119,17 @@ sh install.sh --install-deps
 - **会**：把文件安装到对应系统路径并设置正确权限（脚本 `0755`，页面/JSON `0644`），安装前把被覆盖的旧文件备份到 `/root/mu300-f50-sub-manager-backup/<时间>/`；reload `rpcd`（必要时重启 `rpcd` 以注册 `ocsubs` ubus 插件）、刷新 LuCI 缓存、reload `uhttpd`；启用并启动 `sub-manager` 守护服务。
 - **不会**：**不会修改或重建你当前的 OpenClash YAML，不会重启 OpenClash，也不会清空或改写现有 `ocsub` / `subscribe_info`**。首次合并必须由你在页面上主动触发「导入」或「重建配置」。
 
-### 2.4 完整 OpenClash 配置模板（真机脱敏版）
+### 2.4 完整 OpenClash 配置模板
 
-仓库 `examples/openclash-full-template.yaml` 是从中兴 F50 / MU300 真机正在使用的多机场配置整理出来的**完整模板**（已彻底脱敏），包含：
+仓库 `examples/openclash-full-template.yaml` 是一份面向中兴 F50 / MU300 多机场场景的**完整配置模板**（订阅地址与密钥均为占位值），包含：
 
 - 7 个 `http` 类型 `proxy-providers`（占位名 `机场A`～`机场G`）；
 - 香港 / 台湾 / 新加坡 / 日本 / 美国 / 英国 / 韩国 / 其它 / 家宽住宅等地区与特征分组，以及 `AI`、`YouTube`、`Google`、`GitHub`、`Telegram`、`Netflix` 等常用分流组；
 - 完整的 `dns`、`sniffer`、`rule-providers`、分流 `rules`，以及 `_节点探测`、`_出口探测` 组和本地回环监听 `17891` / `17892`（搭配「蜂窝会话质量守护」开箱即用）。
 
-**脱敏与兼容性处理**：
-- 原配置里的真实机场名、订阅 URL 及 token、69 个内联节点及其密码/UUID、`secret`、指向路由器内网 IP 的图标链接已全部移除或替换为占位值（`url` 形如 `https://example.com/sub?token=YOUR_SUB_TOKEN_A`）；图标 `icon` 字段已省略，可按需在策略组里自行添加。
-- 原配置中 Smart 内核专属的 `type: smart` 组已改为标准 mihomo 的 `type: url-test`（保留组名 `智能选择`、`XX-自动选择` 不变），并去掉 `uselightgbm` 等 Smart 专属字段。**已在 F50 上用官方普通 mihomo 内核与 Smart 内核分别执行 `-t` 校验，均通过。** 若你使用 Smart 内核且想用 Smart 自动优选，可把这些组的 `type` 改回 `smart`。
+**占位值与内核兼容性**：
+- 模板里的订阅地址（`url`）和 `secret` 均为占位值（`url` 形如 `https://example.com/sub?token=YOUR_SUB_TOKEN_A`，`secret` 为 `please-change-this-secret`），使用前请换成你自己的；图标 `icon` 字段已省略，可按需在策略组里自行添加。
+- `智能选择` 与各 `XX-自动选择` 组统一使用标准 mihomo 的 `type: url-test`（不依赖 `uselightgbm` 等 Smart 专属字段），**普通 mihomo 内核与 Smart 内核执行 `-t` 校验均可通过**。如果你用 Smart 内核且想用 Smart 自动优选，可把这两类组的 `type` 改为 `smart`。
 
 **怎么用**：
 1. 把模板上传到路由器 `/etc/openclash/config/`（例如命名为 `multi-sub.yaml`）；
@@ -238,7 +238,7 @@ echo '{"name":"机场A"}' | /usr/libexec/rpcd/ocsubs remove
 
 `wan-guard` 通过 `_节点探测` 组从各机场抽样测速。如果你已经自己维护了 YAML 模板，只需保证模板中有 `_节点探测`（`type: select`、`use` 引用全部机场 provider），本插件默认就会把它同步为最新订阅列表。
 
-如果连监听端口和隐藏组也想交给本插件自动维护，把 `openclash.ocsub.ensure_probe_groups` 设为 `1` 即可。仓库提供两份配置参考：`examples/openclash-multi-sub.example.yaml` 是极简合并模板（自带 `x-use` 锚点、探测组、本地出口监听和基础分流规则）；`examples/openclash-full-template.yaml` 是真机脱敏的完整配置模板（普通 mihomo 与 Smart 内核均通过 `-t` 校验），直接改订阅 URL 和 `secret` 即可上手（**使用前请务必修改 `secret`**）。
+如果连监听端口和隐藏组也想交给本插件自动维护，把 `openclash.ocsub.ensure_probe_groups` 设为 `1` 即可。仓库提供两份配置参考：`examples/openclash-multi-sub.example.yaml` 是极简合并模板（自带 `x-use` 锚点、探测组、本地出口监听和基础分流规则）；`examples/openclash-full-template.yaml` 是包含多机场、地区/分流组与探测监听的完整配置模板（普通 mihomo 与 Smart 内核均通过 `-t` 校验），直接改订阅 URL 和 `secret` 即可上手（**使用前请务必修改 `secret`**）。
 
 ---
 
